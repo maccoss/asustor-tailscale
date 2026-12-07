@@ -1,0 +1,7 @@
+Version: @VERSION@
+
+- Tailscale @TS_VERSION@ (https://tailscale.com/changelog#client)
+- Native package: runs tailscaled directly, no Docker required.
+- Kernel TUN networking with automatic fallback to userspace networking.
+- Tailscale identity and settings are kept across package upgrades.
+- Optional unattended login with an auth key file.

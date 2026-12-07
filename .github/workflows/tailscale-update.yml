@@ -1,0 +1,53 @@
+name: Check for a new Tailscale release
+
+# Weekly: if pkgs.tailscale.com has a newer stable version than
+# TAILSCALE_VERSION, open a pull request that bumps it.
+#
+# Pull requests opened with the default GITHUB_TOKEN do not trigger other
+# workflows, so CI will not run on the PR by itself: close and reopen it (or
+# push an empty commit) to run CI before merging.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compare versions
+        id: v
+        run: |
+          latest=$(python tools/build.py --version latest --print-version)
+          pinned=$(cat TAILSCALE_VERSION)
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "Pinned $pinned, latest stable $latest"
+      - name: Open pull request
+        if: steps.v.outputs.latest != steps.v.outputs.pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.v.outputs.latest }}
+          PINNED: ${{ steps.v.outputs.pinned }}
+        run: |
+          branch="tailscale-$LATEST"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "branch $branch already exists"; exit 0
+          fi
+          echo "$LATEST" > TAILSCALE_VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -am "Update Tailscale to $LATEST"
+          git push origin "$branch"
+          gh pr create --title "Update Tailscale to $LATEST" \
+            --body "Bumps the pinned Tailscale version from $PINNED to $LATEST. Changelog: https://tailscale.com/changelog#client"

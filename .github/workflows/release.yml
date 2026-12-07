@@ -1,0 +1,44 @@
+name: Release
+
+# Push a tag such as v1.106.4-r1 (Tailscale version, then package revision)
+# to build every architecture and publish a GitHub release with the .apk files.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Parse tag
+        id: tag
+        run: |
+          tag=${GITHUB_REF_NAME#v}
+          version=${tag%%-r*}
+          revision=1
+          case "$tag" in *-r*) revision=${tag##*-r} ;; esac
+          pinned=$(cat TAILSCALE_VERSION)
+          if [ "$version" != "$pinned" ]; then
+            echo "::error::tag version $version does not match TAILSCALE_VERSION ($pinned)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - run: python -m pip install pytest
+      - run: python -m pytest -m "not integration"
+      - run: python tools/build.py --version "${{ steps.tag.outputs.version }}" --revision "${{ steps.tag.outputs.revision }}"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.apk dist/SHA256SUMS \
+            --title "Tailscale ${{ steps.tag.outputs.version }} for ASUSTOR ADM (r${{ steps.tag.outputs.revision }})" \
+            --notes "Native Tailscale ${{ steps.tag.outputs.version }} package. Pick the .apk for your NAS: x86-64 (Intel/AMD models such as the FS68 and AS67 series), arm64 (AS33, AS11, AS40 series) or arm (older 32-bit ARM models). Install it in App Central with Manual Install."

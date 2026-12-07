@@ -1,0 +1,39 @@
+#!/bin/sh
+# Stand-in for tailscaled in the shell tests. Records how it was started and
+# behaves according to STUB_* environment variables.
+socket=
+for a in "$@"; do
+	case "$a" in
+	--socket=*) socket=${a#--socket=} ;;
+	--cleanup)
+		echo "cleanup $*" >>"$STUB_LOG/tailscaled.calls"
+		exit 0
+		;;
+	esac
+done
+echo "$*" >>"$STUB_LOG/tailscaled.calls"
+echo "TS_DEBUG_FIREWALL_MODE=${TS_DEBUG_FIREWALL_MODE:-}" >>"$STUB_LOG/tailscaled.env"
+
+case " $* " in
+*" --tun=userspace-networking "*) ;;
+*)
+	if [ "${STUB_FAIL_KERNEL:-0}" = 1 ]; then
+		echo "stub tailscaled: cannot create tun device" >&2
+		exit 1
+	fi
+	;;
+esac
+if [ "${STUB_FAIL:-0}" = 1 ]; then
+	echo "stub tailscaled: failing on purpose" >&2
+	exit 1
+fi
+
+if [ "${STUB_IGNORE_TERM:-0}" = 1 ]; then
+	trap '' TERM
+else
+	trap 'rm -f "$socket"; exit 0' TERM INT
+fi
+if [ "${STUB_NEVER_READY:-0}" != 1 ] && [ -n "$socket" ]; then
+	: >"$socket"
+fi
+while :; do sleep 1; done

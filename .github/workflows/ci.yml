@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck (POSIX sh, as on ADM)
+        run: shellcheck -s sh package/bin/tailscale-adm package/CONTROL/*.sh tests/shell/*.sh tests/shell/stubs/* tests/device/*.sh
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest -v -m "not integration"
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y busybox dash
+      - name: Shell tests under BusyBox, dash and bash
+        run: sh tests/shell/run-all-shells.sh
+      - name: Shell tests inside a BusyBox-only container (closest to ADM)
+        run: docker run --rm -v "$PWD:/src:ro" -w /src busybox:1.36 sh tests/shell/run.sh
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pytest
+      - name: Real tailscaled from a built package
+        env:
+          RUN_INTEGRATION: "1"
+          RUN_NETWORK_TESTS: "1"
+        run: python -m pytest -v tests/test_integration.py
+
+  build:
+    needs: [lint, unit, shell, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tools/build.py
+      - name: Inspect packages
+        run: for f in dist/*.apk; do python tools/inspect_apk.py "$f" | tail -n 1; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-packages
+          path: dist/

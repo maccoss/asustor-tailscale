@@ -1,0 +1,13 @@
+[project]
+name = "asustor-tailscale"
+version = "0"
+description = "Native Tailscale package for ASUSTOR ADM"
+requires-python = ">=3.9"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: builds a real package and runs real tailscaled (Linux, downloads binaries)",
+    "network: talks to Tailscale's servers",
+]
+addopts = "-ra"

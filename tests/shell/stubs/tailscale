@@ -1,0 +1,36 @@
+#!/bin/sh
+# Stand-in for the tailscale CLI in the shell tests.
+socket=
+case "${1:-}" in
+--socket=*)
+	socket=${1#--socket=}
+	shift
+	;;
+esac
+echo "$*" >>"$STUB_LOG/tailscale.calls"
+case "${1:-}" in
+status)
+	if [ ! -e "$socket" ]; then
+		echo "failed to connect to local tailscaled" >&2
+		exit 1
+	fi
+	printf '{\n  "Version": "stub",\n  "BackendState": "%s",\n  "AuthURL": "%s"\n}\n' \
+		"$(cat "$STUB_LOG/backend_state" 2>/dev/null || echo NeedsLogin)" \
+		"$(cat "$STUB_LOG/auth_url" 2>/dev/null)"
+	;;
+web)
+	trap 'exit 0' TERM INT
+	while :; do sleep 1; done
+	;;
+login)
+	# Interactive logins wait for the user; auth-key logins finish at once.
+	case " $* " in
+	*" --auth-key="*) exit 0 ;;
+	esac
+	echo "To authenticate, visit: https://login.example/a/stub"
+	trap 'exit 0' TERM INT
+	while :; do sleep 1; done
+	;;
+version) echo "1.0.0-stub" ;;
+*) exit 0 ;;
+esac

@@ -1,0 +1,7 @@
+Tailscale connects this NAS to your private Tailscale network (tailnet), so you can reach it securely from anywhere without opening ports on your router.
+
+This package runs Tailscale natively on ADM; it does not need Docker.
+
+To log in, click the app icon on the ADM desktop and press "Log In", or over SSH run: sudo tailscale up
+
+Do not run this alongside another Tailscale app (tailscale-docker or tailscale-native). Uninstall the other one first.

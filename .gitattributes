@@ -1,0 +1,5 @@
+# ADM runs the package scripts with BusyBox sh, which needs LF line endings.
+* text=auto eol=lf
+*.png binary
+*.apk binary
+*.tgz binary

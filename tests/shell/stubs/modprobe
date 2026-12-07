@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for modprobe: records the call, fails unless STUB_MODPROBE_RC=0.
+echo "modprobe $*" >>"$STUB_LOG/modprobe.calls"
+exit "${STUB_MODPROBE_RC:-1}"

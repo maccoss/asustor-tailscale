@@ -1,0 +1,426 @@
+#!/bin/sh
+# tailscale-adm: service control for the native Tailscale package on ASUSTOR ADM.
+#
+# Usage: tailscale-adm {start|stop|restart|status|login|diag}
+#
+# Runs tailscaled directly on the NAS (no Docker). Settings are read from
+# $PKG_DIR/etc/tailscale-adm.conf, which survives package upgrades.
+#
+# Every path below can be overridden through the environment so that the test
+# suite can exercise this script without root and without a real NAS. ADM sets
+# none of the TS_ADM_* variables, so on a NAS the defaults apply.
+#
+# Written for BusyBox ash (ADM's /bin/sh): POSIX sh only, no "local".
+
+PKG_NAME=tailscale-adm
+PKG_DIR=${APKG_PKG_DIR:-/usr/local/AppCentral/$PKG_NAME}
+CONF_FILE=${TS_ADM_CONF:-$PKG_DIR/etc/tailscale-adm.conf}
+RUN_DIR=${TS_ADM_RUN_DIR:-/var/run/tailscale}
+TUN_DEV=${TS_ADM_TUN_DEV:-/dev/net/tun}
+START_TIMEOUT=${TS_ADM_START_TIMEOUT:-20}
+STOP_TIMEOUT=${TS_ADM_STOP_TIMEOUT:-10}
+# BusyBox may run its own applets in preference to PATH, so tests swap these
+# commands through variables rather than PATH.
+MODPROBE=${TS_ADM_MODPROBE:-modprobe}
+MKNOD=${TS_ADM_MKNOD:-mknod}
+
+# ADM boot scripts run with a minimal PATH; make sure modprobe, mknod and
+# friends can be found. Appended so that callers (tests) can shadow them.
+PATH=$PATH:/sbin:/usr/sbin:/bin:/usr/bin:/usr/builtin/sbin:/usr/builtin/bin
+export PATH
+
+# Defaults. The config file may override any of these.
+TS_PORT=41641
+TS_WEB_PORT=8390
+TS_WEB_ADDR=0.0.0.0
+TS_TUN_MODE=auto
+TS_FIREWALL_MODE=
+TS_DAEMON_ARGS=
+TS_LOG_MAX_KB=1024
+
+if [ -r "$CONF_FILE" ]; then
+	# shellcheck source=/dev/null
+	. "$CONF_FILE"
+fi
+
+BIN_DIR=$PKG_DIR/bin
+TAILSCALED=$BIN_DIR/tailscaled
+TAILSCALE=$BIN_DIR/tailscale
+STATE_DIR=$PKG_DIR/var/lib/tailscale
+LOG_DIR=$PKG_DIR/var/log
+DAEMON_LOG=$LOG_DIR/tailscaled.log
+WEB_LOG=$LOG_DIR/web.log
+LOGIN_LOG=$LOG_DIR/login.log
+SOCKET=$RUN_DIR/tailscaled.sock
+DAEMON_PIDFILE=$RUN_DIR/tailscaled.pid
+WEB_PIDFILE=$RUN_DIR/web.pid
+LOGIN_PIDFILE=$RUN_DIR/login.pid
+MODE_FILE=$RUN_DIR/tun-mode
+AUTHKEY_FILE=${TS_AUTHKEY_FILE:-$PKG_DIR/etc/authkey}
+
+# Command-line fragments that identify our processes (see pid_alive). The web
+# UI command line also contains "tailscaled.sock", so match more than a name.
+DAEMON_MATCH="tailscaled --statedir="
+WEB_MATCH=" web --listen "
+LOGIN_MATCH=" login --"
+
+log() { echo "tailscale-adm: $*"; }
+logerr() { echo "tailscale-adm: $*" >&2; }
+
+ts_cli() { "$TAILSCALE" --socket="$SOCKET" "$@"; }
+
+# pid_alive PIDFILE PATTERN
+# True if PIDFILE names a live process whose command line matches PATTERN.
+# The command-line check guards against a stale pidfile whose PID has since
+# been reused by an unrelated process.
+pid_alive() {
+	[ -r "$1" ] || return 1
+	_pa_pid=$(cat "$1" 2>/dev/null)
+	case "$_pa_pid" in '' | *[!0-9]*) return 1 ;; esac
+	kill -0 "$_pa_pid" 2>/dev/null || return 1
+	if [ -r "/proc/$_pa_pid/cmdline" ]; then
+		tr '\000' ' ' 2>/dev/null <"/proc/$_pa_pid/cmdline" | grep -q -- "$2" || return 1
+	fi
+	return 0
+}
+
+# foreign_tailscaled: print "PID PATH" for every tailscaled that does not
+# belong to this package (for example the Docker-based App Central app or
+# another native package). Two daemons would fight over tailscale0 and the
+# routing table, so start refuses to run alongside one.
+foreign_tailscaled() {
+	_ft_own=$(readlink -f "$PKG_DIR" 2>/dev/null || echo "$PKG_DIR")
+	for _ft_cmd in /proc/[0-9]*/cmdline; do
+		_ft_pid=${_ft_cmd#/proc/}
+		_ft_pid=${_ft_pid%/cmdline}
+		[ "$_ft_pid" = "$$" ] && continue
+		# argv[0], or argv[1] when a script runs through an interpreter.
+		# (2>/dev/null comes first: the process may have exited since the glob.)
+		_ft_args=$(tr '\000' '\n' 2>/dev/null <"$_ft_cmd" | head -n 2)
+		for _ft_arg in $_ft_args; do
+			case "$_ft_arg" in
+			-*) continue ;;
+			tailscaled | */tailscaled) ;;
+			*) continue ;;
+			esac
+			case "$_ft_arg" in
+			"$PKG_DIR"/* | "$_ft_own"/*) continue ;;
+			esac
+			_ft_real=$(readlink -f "$_ft_arg" 2>/dev/null || echo "$_ft_arg")
+			case "$_ft_real" in
+			"$PKG_DIR"/* | "$_ft_own"/*) continue ;;
+			esac
+			echo "$_ft_pid $_ft_arg"
+		done
+	done
+}
+
+# rotate_log FILE: keep one previous generation once FILE passes TS_LOG_MAX_KB.
+rotate_log() {
+	[ -f "$1" ] || return 0
+	_rl_kb=$(($(wc -c <"$1") / 1024))
+	if [ "$_rl_kb" -ge "$TS_LOG_MAX_KB" ]; then
+		mv -f "$1" "$1.1"
+	fi
+}
+
+tun_ready() { [ -c "$TUN_DEV" ]; }
+
+# ensure_tun: make the TUN device available, as the official ADM app does.
+ensure_tun() {
+	tun_ready && return 0
+	$MODPROBE tun >/dev/null 2>&1
+	tun_ready && return 0
+	# A stray empty directory at the device path (left by a container bind
+	# mount) blocks mknod.
+	[ -d "$TUN_DEV" ] && rmdir "$TUN_DEV" 2>/dev/null
+	mkdir -p "$(dirname "$TUN_DEV")" 2>/dev/null
+	[ -e "$TUN_DEV" ] || $MKNOD "$TUN_DEV" c 10 200 >/dev/null 2>&1
+	chmod 600 "$TUN_DEV" 2>/dev/null
+	tun_ready
+}
+
+# backend_state: print tailscaled's BackendState (Running, NeedsLogin, ...).
+backend_state() {
+	ts_cli status --json 2>/dev/null |
+		sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -n 1
+}
+
+# start_daemon MODE, where MODE is "kernel" or "userspace".
+start_daemon() {
+	_sd_mode=$1
+	set -- --statedir="$STATE_DIR" --socket="$SOCKET" --port="$TS_PORT"
+	if [ "$_sd_mode" = userspace ]; then
+		set -- "$@" --tun=userspace-networking
+	fi
+	if [ -n "$TS_FIREWALL_MODE" ]; then
+		TS_DEBUG_FIREWALL_MODE=$TS_FIREWALL_MODE
+		export TS_DEBUG_FIREWALL_MODE
+	fi
+	log "starting tailscaled ($_sd_mode networking)"
+	echo "=== $(date) starting: $TAILSCALED $* $TS_DAEMON_ARGS" >>"$DAEMON_LOG"
+	# shellcheck disable=SC2086 # TS_DAEMON_ARGS is word-split on purpose.
+	nohup "$TAILSCALED" "$@" $TS_DAEMON_ARGS >>"$DAEMON_LOG" 2>&1 </dev/null &
+	echo $! >"$DAEMON_PIDFILE"
+	echo "$_sd_mode" >"$MODE_FILE"
+}
+
+# wait_ready: wait for the tailscaled we just started to answer on its socket.
+# Returns 0 when ready, 1 if the daemon exited, 2 on timeout while running.
+#
+# Checks only that the PID is alive, not its command line: until the
+# background child has exec'd tailscaled, /proc/PID/cmdline still shows this
+# script, and pid_alive would wrongly report that tailscaled died.
+wait_ready() {
+	_wr_pid=$(cat "$DAEMON_PIDFILE" 2>/dev/null)
+	_wr_i=0
+	while [ "$_wr_i" -lt "$START_TIMEOUT" ]; do
+		proc_running "$_wr_pid" || return 1
+		ts_cli status --json >/dev/null 2>&1 && return 0
+		sleep 1
+		_wr_i=$((_wr_i + 1))
+	done
+	proc_running "$_wr_pid" || return 1
+	return 2
+}
+
+# proc_running PID: alive and not a zombie. Our own background child stays a
+# zombie until the shell reaps it, and kill -0 succeeds on zombies.
+proc_running() {
+	case "$1" in '' | *[!0-9]*) return 1 ;; esac
+	kill -0 "$1" 2>/dev/null || return 1
+	if [ -r "/proc/$1/stat" ]; then
+		_pr_state=$(sed 's/.*) //' 2>/dev/null <"/proc/$1/stat" | cut -c1)
+		[ "$_pr_state" != Z ] || return 1
+	fi
+	return 0
+}
+
+start_web() {
+	case "$TS_WEB_PORT" in '' | 0) return 0 ;; esac
+	pid_alive "$WEB_PIDFILE" "$WEB_MATCH" && return 0
+	log "starting web UI on $TS_WEB_ADDR:$TS_WEB_PORT"
+	nohup "$TAILSCALE" --socket="$SOCKET" web --listen "$TS_WEB_ADDR:$TS_WEB_PORT" \
+		>>"$WEB_LOG" 2>&1 </dev/null &
+	echo $! >"$WEB_PIDFILE"
+}
+
+# auto_login: runs when the node is logged out. Backgrounded, so a slow
+# control server cannot stall boot.
+#
+# With an auth key file, log in with it ("file:PATH" keeps the key out of ps).
+#
+# Without one, start an interactive login anyway. This fixes the web UI's
+# "Log In" button: on a node that has never logged in, the button asks
+# tailscaled to start without requesting interactive login, then waits for a
+# login URL that never comes, so the page silently hangs. Once a login is
+# under way, tailscaled holds the URL and the button returns it at once. The
+# URL is also written to the log ("tailscale-adm diag" shows it). Nothing joins
+# a tailnet until someone opens the URL and approves the device.
+auto_login() {
+	[ "$(backend_state)" = NeedsLogin ] || return 0
+	pid_alive "$LOGIN_PIDFILE" "$LOGIN_MATCH" && return 0
+	if [ -s "$AUTHKEY_FILE" ]; then
+		log "logging in with the auth key in $AUTHKEY_FILE"
+		set -- --auth-key="file:$AUTHKEY_FILE" --timeout=120s
+	else
+		log "not logged in; requesting a login URL for the web UI"
+		set -- --timeout="${TS_LOGIN_WAIT:-3600}s"
+	fi
+	nohup "$TAILSCALE" --socket="$SOCKET" login "$@" >>"$LOGIN_LOG" 2>&1 </dev/null &
+	echo $! >"$LOGIN_PIDFILE"
+}
+
+# login_url: the pending login URL, if tailscaled has one.
+login_url() {
+	ts_cli status --json 2>/dev/null |
+		sed -n 's/.*"AuthURL": *"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# do_login: interactive login from an SSH session. Prints the URL to open and
+# waits until the login completes.
+do_login() {
+	if ! pid_alive "$DAEMON_PIDFILE" "$DAEMON_MATCH"; then
+		logerr "tailscaled is not running; start it first: tailscale-adm start"
+		return 1
+	fi
+	shift
+	ts_cli login "$@"
+}
+
+# stop_pid PIDFILE PATTERN: TERM, wait, then KILL. Returns 2 if KILL was needed.
+stop_pid() {
+	if ! pid_alive "$1" "$2"; then
+		rm -f "$1"
+		return 0
+	fi
+	_sp_pid=$(cat "$1")
+	kill -TERM "$_sp_pid" 2>/dev/null
+	_sp_i=0
+	while [ "$_sp_i" -lt "$STOP_TIMEOUT" ] && kill -0 "$_sp_pid" 2>/dev/null; do
+		sleep 1
+		_sp_i=$((_sp_i + 1))
+	done
+	_sp_rc=0
+	if kill -0 "$_sp_pid" 2>/dev/null; then
+		kill -KILL "$_sp_pid" 2>/dev/null
+		_sp_rc=2
+	fi
+	rm -f "$1"
+	return "$_sp_rc"
+}
+
+fail_start() {
+	logerr "$*"
+	if [ -f "$DAEMON_LOG" ]; then
+		logerr "last lines of $DAEMON_LOG:"
+		tail -n 20 "$DAEMON_LOG" >&2
+	fi
+	rm -f "$DAEMON_PIDFILE" "$MODE_FILE"
+	return 1
+}
+
+do_start() {
+	mkdir -p "$RUN_DIR" "$STATE_DIR" "$LOG_DIR"
+	chmod 700 "$STATE_DIR"
+
+	if pid_alive "$DAEMON_PIDFILE" "$DAEMON_MATCH"; then
+		log "tailscaled is already running"
+		start_web
+		return 0
+	fi
+	rm -f "$DAEMON_PIDFILE"
+
+	if [ ! -x "$TAILSCALED" ] || [ ! -x "$TAILSCALE" ]; then
+		logerr "tailscale binaries are missing from $BIN_DIR"
+		return 1
+	fi
+
+	_st_foreign=$(foreign_tailscaled)
+	if [ -n "$_st_foreign" ]; then
+		logerr "another tailscaled is already running on this NAS:"
+		echo "$_st_foreign" >&2
+		logerr "stop or uninstall the other Tailscale app (tailscale-docker or tailscale-native) first"
+		return 1
+	fi
+
+	rotate_log "$DAEMON_LOG"
+	rotate_log "$WEB_LOG"
+	rotate_log "$LOGIN_LOG"
+
+	case "$TS_TUN_MODE" in
+	userspace) _st_mode=userspace ;;
+	kernel)
+		ensure_tun || {
+			logerr "TS_TUN_MODE=kernel but $TUN_DEV is not available"
+			return 1
+		}
+		_st_mode=kernel
+		;;
+	*)
+		if [ "$TS_TUN_MODE" != auto ]; then
+			log "unknown TS_TUN_MODE '$TS_TUN_MODE'; using auto"
+		fi
+		if ensure_tun; then
+			_st_mode=kernel
+		else
+			log "TUN device unavailable; using userspace networking"
+			_st_mode=userspace
+		fi
+		;;
+	esac
+
+	start_daemon "$_st_mode"
+	wait_ready
+	_st_rc=$?
+	if [ "$_st_rc" -eq 1 ] && [ "$_st_mode" = kernel ] && [ "$TS_TUN_MODE" != kernel ]; then
+		log "tailscaled exited in kernel mode; retrying with userspace networking"
+		start_daemon userspace
+		wait_ready
+		_st_rc=$?
+	fi
+	case "$_st_rc" in
+	0) ;;
+	1)
+		fail_start "tailscaled failed to start"
+		return 1
+		;;
+	*) log "warning: tailscaled is running but not answering yet; continuing" ;;
+	esac
+
+	start_web
+	auto_login
+	log "started"
+	return 0
+}
+
+do_stop() {
+	stop_pid "$LOGIN_PIDFILE" "$LOGIN_MATCH"
+	stop_pid "$WEB_PIDFILE" "$WEB_MATCH"
+	stop_pid "$DAEMON_PIDFILE" "$DAEMON_MATCH"
+	if [ $? -eq 2 ]; then
+		# tailscaled was killed before it could undo its routes and firewall rules.
+		log "tailscaled did not exit in ${STOP_TIMEOUT}s; killed it, cleaning up"
+		"$TAILSCALED" --cleanup --statedir="$STATE_DIR" --socket="$SOCKET" >>"$DAEMON_LOG" 2>&1
+	fi
+	rm -f "$MODE_FILE"
+	log "stopped"
+	return 0
+}
+
+do_status() {
+	if pid_alive "$DAEMON_PIDFILE" "$DAEMON_MATCH"; then
+		_ss_mode=$(cat "$MODE_FILE" 2>/dev/null)
+		echo "tailscaled is running (pid $(cat "$DAEMON_PIDFILE"), ${_ss_mode:-unknown} networking, backend: $(backend_state))"
+		_ss_url=$(login_url)
+		if [ -n "$_ss_url" ]; then
+			echo "to log in, open: $_ss_url"
+		fi
+		return 0
+	fi
+	echo "tailscaled is not running"
+	return 3
+}
+
+do_diag() {
+	echo "== tailscale-adm diagnostics"
+	echo "package dir:   $PKG_DIR"
+	echo "config file:   $CONF_FILE"
+	echo "machine:       $(uname -m) / kernel $(uname -r)"
+	if [ -r /etc/nas.conf ]; then
+		echo "nas.conf:      $(grep -i -E '^(model|version)' /etc/nas.conf 2>/dev/null | tr '\n' ' ')"
+	fi
+	echo "settings:      port=$TS_PORT web=$TS_WEB_ADDR:$TS_WEB_PORT tun=$TS_TUN_MODE firewall=${TS_FIREWALL_MODE:-auto}"
+	if tun_ready; then echo "tun device:    $TUN_DEV present"; else echo "tun device:    $TUN_DEV missing"; fi
+	echo "binary:        $("$TAILSCALE" version 2>/dev/null | head -n 1)"
+	do_status
+	echo "web UI:        $(pid_alive "$WEB_PIDFILE" "$WEB_MATCH" && echo running || echo 'not running')"
+	_dg_foreign=$(foreign_tailscaled)
+	echo "other tailscaled: ${_dg_foreign:-none}"
+	if pid_alive "$DAEMON_PIDFILE" "$DAEMON_MATCH"; then
+		echo "== tailscale status"
+		ts_cli status 2>&1 | head -n 40
+	fi
+	if [ -f "$DAEMON_LOG" ]; then
+		echo "== last 30 lines of $DAEMON_LOG"
+		tail -n 30 "$DAEMON_LOG"
+	fi
+	return 0
+}
+
+case "${1:-}" in
+start) do_start ;;
+stop) do_stop ;;
+restart | reload)
+	do_stop
+	do_start
+	;;
+status) do_status ;;
+login) do_login "$@" ;;
+diag) do_diag ;;
+*)
+	echo "Usage: $0 {start|stop|restart|status|login|diag}" >&2
+	exit 2
+	;;
+esac
+exit $?

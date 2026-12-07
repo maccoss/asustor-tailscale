@@ -1,0 +1,42 @@
+{
+	"general": {
+		"package": "tailscale-adm",
+		"name": "Tailscale (native)",
+		"version": "@VERSION@",
+		"depends": [],
+		"conflicts": [],
+		"developer": "Tailscale Inc.",
+		"maintainer": "@MAINTAINER@",
+		"email": "@EMAIL@",
+		"website": "https://tailscale.com/",
+		"architecture": "@ARCH@",
+		"firmware": "4.1.0"
+	},
+	"adm-desktop": {
+		"app": {
+			"type": "custom",
+			"protocol": "http",
+			"port": 8390,
+			"url": "/"
+		},
+		"privilege": {
+			"accessible": "administrators",
+			"customizable": false
+		}
+	},
+	"register": {
+		"symbolic-link": {
+			"/bin": ["tailscale", "tailscaled", "tailscale-adm"]
+		},
+		"share-folder": [],
+		"prerequisites": {
+			"enable-service": [],
+			"restart-service": []
+		},
+		"boot-priority": {
+			"start-order": 85,
+			"stop-order": 15
+		},
+		"port": [8390, 41641]
+	}
+}

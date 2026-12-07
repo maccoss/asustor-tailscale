@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for mknod: records the call and fails, as it would without root.
+echo "mknod $*" >>"$STUB_LOG/mknod.calls"
+exit 1
