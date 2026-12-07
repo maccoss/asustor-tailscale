@@ -59,8 +59,12 @@ consider **Disable key expiry** for the NAS so it never drops off the tailnet.
 
 To reach the NAS remotely, install Tailscale on your laptop or phone, log in to the
 same tailnet, and open ADM at `http://<nas-tailscale-name>:8000` (or the NAS's
-`100.x.y.z` address, shown by `tailscale ip -4`). SMB, SSH and other NAS services work
-the same way.
+`100.x.y.z` address, shown by `tailscale ip -4`; use your own ADM port if you changed
+it). SMB, SSH and other NAS services work the same way. For example, in Windows map
+`\\<nas-tailscale-name>\home` and sign in with your ADM account.
+
+**If ADM Defender's firewall is on, nothing will connect until you allow Tailscale's
+addresses.** See [The NAS is on the tailnet, but nothing connects](#the-nas-is-on-the-tailnet-but-nothing-connects).
 
 ### Unattended login with an auth key
 
@@ -125,9 +129,46 @@ Start with `sudo tailscale-adm diag`. Logs are in `/usr/local/AppCentral/tailsca
   was unavailable. Set `TS_TUN_MODE=kernel` to make start fail loudly instead.
 - **Netfilter or iptables errors in `tailscaled.log`**: set `TS_FIREWALL_MODE=iptables`
   (or `nftables`) and restart.
-- **ADM firewall is on and tailnet devices can't connect**: add an allow rule for
-  `100.64.0.0/10`, the address range Tailscale uses.
 - **NAS name resolution breaks after login**: `sudo tailscale set --accept-dns=false`.
+- **`MARK: bad value for option "--set-mark"` in the log or `tailscale status`**: the ADM
+  kernel lacks the iptables `MARK` extension, so Tailscale can't set up its forwarding
+  rules. Reaching the NAS itself still works; only using the NAS as a subnet router or
+  exit node is affected.
+
+### The NAS is on the tailnet, but nothing connects
+
+Symptoms: the NAS shows as connected in the admin console and `tailscale ping` to it
+succeeds, but ordinary ping, SMB (`\\100.x.y.z\home`), ADM and the web UI all time out.
+Windows may ask for credentials and then fail, or report that the path isn't found.
+
+The usual cause is **ADM Defender's firewall**. When it's set to allow only your home
+network, it drops everything else, including traffic arriving over Tailscale. Tailscale's
+own ACLs never come into it, and no router port forwarding is needed or helps.
+
+To fix it, open **ADM Defender → Firewall** and add an allow rule:
+
+| Field | Value |
+|---|---|
+| Network interface | All |
+| Action | Allow |
+| Source | IP range, IPv4 |
+| IP range | `100.64.0.1` ~ `100.127.255.254` (Tailscale's address range, `100.64.0.0/10`) |
+| Ports | All |
+| Applies to Docker | No, or Yes to also reach Docker apps over Tailscale |
+
+That range is only reachable from devices logged in to your tailnet, so this doesn't
+open the NAS to the internet. If your home network isn't already on the list, add it
+the same way (for example `192.168.1.1` ~ `192.168.1.254`).
+
+ADM's firewall is built on nftables, so `iptables -S` doesn't show it. To see it over SSH:
+
+```sh
+sudo nft list table ip Asustor_Firewall_V4
+```
+
+Look for a final `drop` in the `Filter` chain, with no rule accepting `100.64.0.0/10` or
+`tailscale0` before it. The package doesn't add an exception itself: ADM rewrites this
+table whenever its firewall settings change, and the choice belongs to you.
 
 ## Why "Log In" did nothing
 
