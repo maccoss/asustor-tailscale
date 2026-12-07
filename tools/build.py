@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_DIR = REPO_ROOT / "package"
 VERSION_FILE = REPO_ROOT / "TAILSCALE_VERSION"
 DEFAULT_BASE_URL = "https://pkgs.tailscale.com/stable"
+DEFAULT_MAINTAINER = "Michael MacCoss"
 
 # ADM architecture name -> Tailscale tarball architecture.
 ARCHITECTURES = {
@@ -60,7 +61,7 @@ class BuildOptions:
     cache_dir: Path = REPO_ROOT / ".cache" / "downloads"
     base_url: str = DEFAULT_BASE_URL
     package_dir: Path = PACKAGE_DIR
-    maintainer: str = "asustor-tailscale"
+    maintainer: str = DEFAULT_MAINTAINER
     email: str = ""
     offline: bool = False
 
@@ -229,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "dist", help="output directory (default dist/)")
     parser.add_argument("--cache", type=Path, default=REPO_ROOT / ".cache" / "downloads", help="download cache")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="Tailscale package server (or a file:// URL)")
-    parser.add_argument("--maintainer", default=os.environ.get("APK_MAINTAINER", "asustor-tailscale"))
+    parser.add_argument("--maintainer", default=os.environ.get("APK_MAINTAINER", DEFAULT_MAINTAINER))
     parser.add_argument("--email", default=os.environ.get("APK_EMAIL", ""))
     parser.add_argument("--offline", action="store_true", help="use only cached downloads")
     parser.add_argument("--print-version", action="store_true", help="print the resolved Tailscale version and exit")

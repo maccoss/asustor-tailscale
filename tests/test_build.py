@@ -93,6 +93,11 @@ def test_reproducible_builds(build_opts, fake_server, tmp_path):
     assert a.read_bytes() == b.read_bytes()
 
 
+def test_default_maintainer_matches_license():
+    license_text = (build.REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert f"Copyright (c) 2026, {build.DEFAULT_MAINTAINER}\n" in license_text
+
+
 def test_maintainer_and_revision_are_applied(build_opts, fake_server):
     fake_server()
     [out] = build.build(build_opts(revision=7, maintainer="Someone", email="someone@example.com"))

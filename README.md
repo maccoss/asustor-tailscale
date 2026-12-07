@@ -213,7 +213,10 @@ each `.apk` against the ASUSTOR APKG 2.0 rules, including that the binaries matc
 target CPU. Output goes to `dist/` with a `SHA256SUMS` file. Builds are reproducible:
 the same inputs give byte-identical packages.
 
-To release, push a tag `v<tailscale-version>-r<revision>` (for example `v1.106.4-r1`).
+To release, write `release-notes/v<tailscale-version>-r<revision>.md`, commit it, then
+push the matching tag (for example `v1.106.4-r2`). The release workflow builds every
+architecture and publishes the notes file as the release description; it refuses a tag
+without one. Leave a published release's notes file unchanged.
 A weekly workflow opens a pull request when Tailscale publishes a new stable version.
 
 ## Testing
@@ -236,6 +239,7 @@ package/              becomes /usr/local/AppCentral/tailscale-adm on the NAS
   etc/                default settings
 tools/                build.py, apkg.py (APK reader, writer and validator), inspect_apk.py
 tests/                pytest suites, shell suite with stub tailscaled, on-device smoke test
+release-notes/        one file per release, published as its description
 ```
 
 Not affiliated with Tailscale Inc. or ASUSTOR. Tailscale is a trademark of Tailscale Inc.

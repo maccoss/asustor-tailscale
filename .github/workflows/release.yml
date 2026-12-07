@@ -2,6 +2,8 @@ name: Release
 
 # Push a tag such as v1.106.4-r1 (Tailscale version, then package revision)
 # to build every architecture and publish a GitHub release with the .apk files.
+# The release body is release-notes/<tag>.md, which must exist before tagging.
+# Once a release is published, leave its notes file as it is.
 
 on:
   push:
@@ -30,8 +32,14 @@ jobs:
             echo "::error::tag version $version does not match TAILSCALE_VERSION ($pinned)"
             exit 1
           fi
+          notes="release-notes/$GITHUB_REF_NAME.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::write $notes before tagging a release"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
       - run: python -m pip install pytest
       - run: python -m pytest -m "not integration"
       - run: python tools/build.py --version "${{ steps.tag.outputs.version }}" --revision "${{ steps.tag.outputs.revision }}"
@@ -41,4 +49,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.apk dist/SHA256SUMS \
             --title "Tailscale ${{ steps.tag.outputs.version }} for ASUSTOR ADM (r${{ steps.tag.outputs.revision }})" \
-            --notes "Native Tailscale ${{ steps.tag.outputs.version }} package. Pick the .apk for your NAS: x86-64 (Intel/AMD models such as the FS68 and AS67 series), arm64 (AS33, AS11, AS40 series) or arm (older 32-bit ARM models). Install it in App Central with Manual Install."
+            --notes-file "${{ steps.tag.outputs.notes }}"
