@@ -39,7 +39,9 @@ A Flashstor 6 Gen2 (FS6806X) uses the **x86-64** package. Minimum ADM version: 4
 2. Download the `.apk` for your NAS from [Releases](../../releases), or [build it](#building).
 3. In ADM open **App Central → Manual Install**, choose the `.apk` and install it.
    ADM warns that the app is not from App Central; that is expected for a manually
-   installed package.
+   installed package. **Leave "Enable port forwarding" unchecked.** Tailscale needs no
+   open ports. If your router has UPnP on, that box would open port 41641 on it.
+   That's harmless but unnecessary.
 
 ## Log in
 
@@ -80,8 +82,8 @@ across upgrades; the file documents each one). After editing, run
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `TS_PORT` | `41641` | UDP port for WireGuard traffic |
-| `TS_WEB_PORT` | `8390` | Web UI port (`0` turns the web UI off). The ADM icon always opens 8390. |
+| `TS_PORT` | `41641` | UDP port for WireGuard traffic. Forwarding it on your router is optional and can make direct connections likelier. |
+| `TS_WEB_PORT` | `8390` | Web UI port (`0` turns the web UI off). The ADM icon always opens 8390. Never forward this port to the internet. |
 | `TS_WEB_ADDR` | `0.0.0.0` | Address the web UI listens on |
 | `TS_TUN_MODE` | `auto` | `auto`, `kernel` or `userspace` (see below) |
 | `TS_FIREWALL_MODE` | auto-detect | `iptables` or `nftables` |
@@ -155,7 +157,7 @@ admin console too.
 
 ## Building
 
-Needs Python 3.9+ and nothing else, on Windows, macOS or Linux:
+Needs Python 3.10+ and nothing else, on Windows, macOS or Linux:
 
 ```sh
 python tools/build.py                      # all architectures, pinned version (TAILSCALE_VERSION)

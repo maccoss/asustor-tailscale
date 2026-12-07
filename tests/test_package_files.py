@@ -47,10 +47,9 @@ def test_package_name_matches_scripts():
 
 
 def test_web_port_agrees_everywhere():
-    """The ADM desktop icon, the registered ports and the default setting must agree."""
+    """The ADM desktop icon and the default setting must agree."""
     cfg = config()
     port = cfg["adm-desktop"]["app"]["port"]
-    assert port in cfg["register"]["port"]
     assert int(conf_defaults()["TS_WEB_PORT"]) == port
     assert int(script_defaults()["TS_WEB_PORT"]) == port
 
@@ -68,11 +67,23 @@ def test_conf_file_and_script_defaults_match():
         assert conf[key] == script[key], key
 
 
+def test_web_port_is_not_offered_for_internet_forwarding():
+    """ADM offers to forward every register.port through the router (UPnP).
+
+    The web UI is an unauthenticated login page: exposed to the internet while
+    the NAS is logged out, anyone could attach the NAS to their own tailnet.
+    """
+    cfg = config()
+    assert cfg["adm-desktop"]["app"]["port"] not in cfg["register"]["port"]
+
+
 def test_ports_avoid_other_tailscale_apps_and_adm():
     # 22688/22689: official tailscale-docker app; 8089: tailscale-native;
     # 8000/8001: ADM itself.
     taken = {22688, 22689, 8089, 8000, 8001}
-    assert not taken & set(config()["register"]["port"])
+    cfg = config()
+    assert not taken & set(cfg["register"]["port"])
+    assert cfg["adm-desktop"]["app"]["port"] not in taken
 
 
 def test_symbolic_links_point_at_shipped_commands():

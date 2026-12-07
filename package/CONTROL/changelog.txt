@@ -5,3 +5,4 @@ Version: @VERSION@
 - Kernel TUN networking with automatic fallback to userspace networking.
 - Tailscale identity and settings are kept across package upgrades.
 - Optional unattended login with an auth key file.
+- The web UI port (8390) is no longer offered for router port forwarding.

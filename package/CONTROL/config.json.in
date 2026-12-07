@@ -37,6 +37,6 @@
 			"start-order": 85,
 			"stop-order": 15
 		},
-		"port": [8390, 41641]
+		"port": [41641]
 	}
 }
